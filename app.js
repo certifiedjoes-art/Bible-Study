@@ -130,10 +130,11 @@
 
   var EXAMPLE_KEY = "Genesis-1";
   var EXAMPLE_ENTRY = {
+    summary:"",
     sections:[
-      {id:"s1", title:"vv. 1–2", summary:"", findings:[], promises:"", commands:"", question:""},
-      {id:"s2", title:"vv. 3–13", summary:"", findings:[], promises:"", commands:"", question:""},
-      {id:"s3", title:"vv. 14–31", summary:"", findings:[], promises:"", commands:"", question:""}
+      {id:"s1", title:"vv. 1–2", items:[]},
+      {id:"s2", title:"vv. 3–13", items:[]},
+      {id:"s3", title:"vv. 14–31", items:[]}
     ]
   };
 
@@ -157,31 +158,39 @@
       });
       delete e.history; delete e.geography; delete e.promises; delete e.commands;
     }
+    // Summaries used to be per section; now there is one for the whole chapter.
+    var summaries = e.summary ? [e.summary] : [];
     e.sections.forEach(function(s){
       if (s.geography){
         s.observations = (s.observations ? s.observations + "\n" : "") + "Geography: " + s.geography;
         delete s.geography;
       }
-      if (!s.findings){
-        var obsText = s.observations, interpText = s.interpretation, appText = s.application;
-        s.findings = [];
-        if (obsText || interpText || appText){
-          s.findings.push({id:newFindingId(), observation:obsText||"", interpretation:interpText||"", application:appText||""});
+      if (!s.items){
+        var found = s.findings;
+        if (!found){
+          found = [];
+          if (s.observations || s.interpretation || s.application){
+            found.push({id:s.id + "-o", observation:s.observations||"", interpretation:s.interpretation||"", application:s.application||""});
+          }
         }
+        s.items = found.map(function(f){
+          return {id:f.id||newFindingId(), type:"observation", observation:f.observation||"", interpretation:f.interpretation||"", application:f.application||""};
+        });
+        // Promises, commands and questions used to be one box each at the bottom of a section.
+        [["promise", s.promises], ["command", s.commands], ["question", s.question]].forEach(function(p){
+          if (p[1]) s.items.push({id:s.id + "-" + p[0], type:p[0], text:p[1]});
+        });
       }
+      if (s.summary && summaries.indexOf(s.summary) === -1) summaries.push(s.summary);
+      delete s.findings; delete s.promises; delete s.commands; delete s.question; delete s.summary;
       delete s.observations; delete s.interpretation; delete s.application;
-      if (s.summary === undefined) s.summary = "";
-      if (s.question === undefined) s.question = "";
     });
-    if (e.summary || e.question){
-      if (!e.sections.length){
-        e.sections.push({id:"m"+Date.now()+Math.random().toString(36).slice(2,6), title:"", summary:e.summary||"", findings:[], promises:"", commands:"", question:e.question||""});
-      } else {
-        if (e.summary && !e.sections[0].summary) e.sections[0].summary = e.summary;
-        if (e.question && !e.sections[0].question) e.sections[0].question = e.question;
-      }
-      delete e.summary; delete e.question;
+    if (e.question){
+      if (!e.sections.length) e.sections.push({id:"m" + newFindingId(), title:"", items:[]});
+      e.sections[0].items.push({id:e.sections[0].id + "-chq", type:"question", text:e.question});
+      delete e.question;
     }
+    e.summary = summaries.join("\n");
     return e;
   }
 
@@ -419,7 +428,7 @@
           // of your own save — that wiped the box you were in (and any empty new finding).
           if (snap.metadata && snap.metadata.hasPendingWrites) return;
           if (autoSaveTimer || cloudSaveTimer) return;
-          if (sectionsList.contains(document.activeElement)) return;
+          if (form.contains(document.activeElement)) return;
           var data = snap.data();
           if (stableJson({books:data.books, entries:data.entries}) === stableJson({books:state.books, entries:state.entries})) return;
           applyCloudSnapshot(data);
@@ -447,6 +456,7 @@
       views[k].hidden = k!==name;
     });
     if (name==="findings") renderFindings();
+    updateAddFab();
   }
   tabs.study.addEventListener("click", function(){ selectTab("study"); });
   tabs.findings.addEventListener("click", function(){ selectTab("findings"); });
@@ -481,9 +491,9 @@
   }
 
   function hasSections(e){
-    return e && e.sections && e.sections.some(function(s){
-      return s.title||s.summary||(s.findings&&s.findings.length)||s.promises||s.commands||s.question;
-    });
+    return !!(e && (e.summary || (e.sections && e.sections.some(function(s){
+      return s.title || (s.items && s.items.length);
+    }))));
   }
   function countDone(book){
     var n = 0, c = ctx();
@@ -623,31 +633,41 @@
 
   function newSectionId(){ return "s" + Date.now() + Math.random().toString(36).slice(2,6); }
 
-  function findingRowHtml(f, num){
-    return '<div class="finding-row" data-id="'+esc(f.id)+'">'+
-      '<div class="finding-row-head"><span class="finding-num">Finding '+num+'</span>'+
-        '<button type="button" class="finding-remove" data-role="removeFinding" aria-label="Remove finding">✕</button></div>'+
-      '<div class="mini-field observations">'+
-        '<label><span class="tag">Observation</span>Who, what happened, when, what led here? (Places named too.)</label>'+
-        '<textarea rows="2" data-role="observation" placeholder="What do you notice?">'+esc(f.observation||"")+'</textarea>'+
-      '</div>'+
-      '<div class="mini-field interpretation">'+
-        '<label><span class="tag">Interpretation</span>What does it mean?</label>'+
-        '<textarea rows="2" data-role="interpretation" placeholder="What is this actually saying, and why?">'+esc(f.interpretation||"")+'</textarea>'+
-      '</div>'+
-      '<div class="mini-field application">'+
-        '<label><span class="tag">Application</span>What will you do about it?</label>'+
-        '<textarea rows="2" data-role="application" placeholder="How does this change what you think or do?">'+esc(f.application||"")+'</textarea>'+
-      '</div>'+
+  var TYPES = {
+    observation: {label:"Observation"},
+    promise:     {label:"Promise",  css:"promises", ph:"What God says He will do"},
+    command:     {label:"Command",  css:"commands", ph:"What we're told to do, and who is told"},
+    question:    {label:"Question", css:"question", ph:"Something you couldn't answer yet"}
+  };
+  var summaryInput = document.getElementById("chapterSummary");
+  var summaryField = document.getElementById("summaryField");
+  var addFab = document.getElementById("addFab");
+  var addMenu = document.getElementById("addMenu");
+  var addMenuWhere = document.getElementById("addMenuWhere");
+  var anchorEl = null; // the entry or section title last tapped; new entries go right below it
+
+  function boxHtml(css, tag, hint, role, ph, val){
+    return '<div class="mini-field '+css+'">'+
+      '<label><span class="tag">'+tag+'</span>'+hint+'</label>'+
+      '<textarea rows="2" data-role="'+role+'" placeholder="'+esc(ph)+'">'+esc(val||"")+'</textarea>'+
     '</div>';
   }
 
-  function renderFindingsListHtml(findings){
-    if (!findings || !findings.length){
-      return '<p class="findings-list-empty">No findings yet — add one below for each thing you notice.</p>';
-    }
-    return findings.map(function(f,i){ return findingRowHtml(f, i+1); }).join("");
+  function itemHtml(it){
+    var type = TYPES[it.type] ? it.type : "observation";
+    var body = type === "observation"
+      ? boxHtml("observations", "Observation", "What do you notice?", "observation", "Who, what, when, where?", it.observation) +
+        boxHtml("interpretation", "Interpretation", "What does it mean?", "interpretation", "What is this actually saying, and why?", it.interpretation) +
+        boxHtml("application", "Application", "What will you do about it?", "application", "How does this change what you think or do?", it.application)
+      : '<div class="mini-field"><textarea rows="2" data-role="text" aria-label="'+TYPES[type].label+'" placeholder="'+esc(TYPES[type].ph)+'">'+esc(it.text||"")+'</textarea></div>';
+    return '<div class="finding-row type-'+type+'" data-type="'+type+'" data-id="'+esc(it.id)+'">'+
+      '<div class="finding-row-head"><span class="finding-num">'+TYPES[type].label+'</span>'+
+        '<button type="button" class="finding-remove" data-role="removeItem" aria-label="Remove '+type+'">✕</button></div>'+
+      body +
+    '</div>';
   }
+
+  var EMPTY_ITEMS = '<p class="findings-list-empty">Nothing here yet — tap + to add an observation, promise, command or question.</p>';
 
   function sectionRowHtml(s, num){
     return '<div class="section-row" data-id="'+esc(s.id)+'">'+
@@ -656,100 +676,30 @@
         '<input type="text" class="section-title" data-role="title" placeholder="Section title — e.g. vv. 1–10" value="'+esc(s.title||"")+'">'+
         '<button type="button" class="section-remove" data-role="remove" aria-label="Remove section">✕</button>'+
       '</div>'+
-      '<div class="mini-field summary">'+
-        '<label><span class="tag">Summary</span>One sentence, in your own words</label>'+
-        '<input type="text" data-role="summary" placeholder="e.g. God speaks this part of the world into being" value="'+esc(s.summary||"")+'">'+
-      '</div>'+
-      '<div class="findings-list" data-role="findingsList">'+renderFindingsListHtml(s.findings)+'</div>'+
-      '<button type="button" class="add-finding-btn" data-role="addFinding">+ Add finding</button>'+
-      '<div class="mini-row2">'+
-        '<div class="mini-field promises">'+
-          '<label><span class="tag">Promises</span>What God says He will do</label>'+
-          '<textarea rows="2" data-role="promises" placeholder="e.g. none stated yet">'+esc(s.promises||"")+'</textarea>'+
-        '</div>'+
-        '<div class="mini-field commands">'+
-          '<label><span class="tag">Commands</span>What we\'re told to do</label>'+
-          '<textarea rows="2" data-role="commands" placeholder="e.g. be fruitful and multiply">'+esc(s.commands||"")+'</textarea>'+
-        '</div>'+
-      '</div>'+
-      '<div class="mini-field question">'+
-        '<label><span class="tag">Question</span>Something you couldn\'t answer yet</label>'+
-        '<input type="text" data-role="question" placeholder="e.g. Why six days specifically?" value="'+esc(s.question||"")+'">'+
-      '</div>'+
+      '<div class="items-list" data-role="itemsList">'+((s.items && s.items.length) ? s.items.map(itemHtml).join("") : EMPTY_ITEMS)+'</div>'+
+      '<button type="button" class="add-finding-btn" data-role="addItem">+ Add to this section</button>'+
     '</div>';
   }
 
-  function wireFindingRemove(btn){
-    btn.addEventListener("click", function(){
-      if (!isEditable()) return;
-      var list = btn.closest(".findings-list");
-      btn.closest(".finding-row").remove();
-      var rows = list.querySelectorAll(".finding-row");
-      if (!rows.length){
-        list.innerHTML = '<p class="findings-list-empty">No findings yet — add one below for each thing you notice.</p>';
-      } else {
-        Array.prototype.forEach.call(rows, function(row,i){ row.querySelector(".finding-num").textContent = "Finding " + (i+1); });
-      }
-      clearTimeout(autoSaveTimer);
-      saveEntry("Saved automatically");
-    });
-  }
-
-  function wireSectionRemove(btn){
-    btn.addEventListener("click", function(){
-      if (!isEditable()) return;
-      btn.closest(".section-row").remove();
-      renumberSections();
-      if (!sectionsList.querySelector(".section-row")){
-        sectionsList.innerHTML = '<p class="sections-empty">No sections yet — add one below, starting from the top of the chapter.</p>';
-      }
-      clearTimeout(autoSaveTimer);
-      saveEntry("Saved automatically");
-    });
-  }
-
-  function wireSectionRow(row){
-    var removeBtn = row.querySelector('[data-role="remove"]');
-    if (removeBtn) wireSectionRemove(removeBtn);
-    var addFindingBtn = row.querySelector('[data-role="addFinding"]');
-    if (addFindingBtn){
-      addFindingBtn.addEventListener("click", function(){
-        if (!isEditable()) return;
-        var list = row.querySelector('[data-role="findingsList"]');
-        var placeholder = list.querySelector(".findings-list-empty");
-        if (placeholder) list.innerHTML = "";
-        var num = list.querySelectorAll(".finding-row").length + 1;
-        list.insertAdjacentHTML("beforeend", findingRowHtml({id:newFindingId(), observation:"", interpretation:"", application:""}, num));
-        var rows = list.querySelectorAll(".finding-row");
-        var last = rows[rows.length-1];
-        wireFindingRemove(last.querySelector('[data-role="removeFinding"]'));
-        last.querySelector('[data-role="observation"]').focus();
-      });
-    }
-    Array.prototype.forEach.call(row.querySelectorAll('[data-role="removeFinding"]'), wireFindingRemove);
-  }
-
-  function renumberSections(){
+  function numberItems(){
     Array.prototype.forEach.call(sectionsList.querySelectorAll(".section-row"), function(row, i){
       row.querySelector(".section-num").textContent = i+1;
+      Array.prototype.forEach.call(row.querySelectorAll(".finding-row.type-observation"), function(item, n){
+        item.querySelector(".finding-num").textContent = "Observation " + (n+1);
+      });
     });
   }
 
   function sectionReadOnlyHtml(s, num){
-    var summaryRow = s.summary ? '<div class="ro-row"><span class="tag">Summary</span>'+esc(s.summary)+'</div>' : '';
-    var findingsHtml = (s.findings||[]).map(function(f,i){
-      var parts = [];
-      if (f.observation) parts.push('<div class="ro-row"><span class="tag">Observation</span>'+esc(f.observation)+'</div>');
-      if (f.interpretation) parts.push('<div class="ro-row"><span class="tag">Interpretation</span>'+esc(f.interpretation)+'</div>');
-      if (f.application) parts.push('<div class="ro-row"><span class="tag">Application</span>'+esc(f.application)+'</div>');
-      if (!parts.length) return '';
-      return '<div class="finding-ro"><div class="finding-ro-num">Finding '+(i+1)+'</div>'+parts.join("")+'</div>';
+    var body = (s.items||[]).map(function(it){
+      var type = TYPES[it.type] ? it.type : "observation";
+      var parts = (type === "observation"
+          ? [["Observation", it.observation], ["Interpretation", it.interpretation], ["Application", it.application]]
+          : [[TYPES[type].label, it.text]])
+        .filter(function(p){ return p[1]; })
+        .map(function(p){ return '<div class="ro-row"><span class="tag">'+p[0]+'</span>'+esc(p[1])+'</div>'; });
+      return parts.length ? '<div class="finding-ro type-'+type+'">'+parts.join("")+'</div>' : '';
     }).join("");
-    var tailRows = [["Promises", s.promises], ["Commands", s.commands], ["Question", s.question]]
-      .filter(function(pair){ return pair[1]; })
-      .map(function(pair){ return '<div class="ro-row"><span class="tag">'+esc(pair[0])+'</span>'+esc(pair[1])+'</div>'; })
-      .join("");
-    var body = summaryRow + findingsHtml + tailRows;
     return '<div class="section-row readonly">'+
       '<div class="section-row-head"><span class="section-num">'+num+'</span>'+
         '<span class="section-title-ro">'+esc(s.title||"(untitled section)")+'</span></div>'+
@@ -758,59 +708,142 @@
   }
 
   function renderSections(sections, editable){
+    anchorEl = null;
+    closeAddMenu();
     if (!sections || !sections.length){
       sectionsList.innerHTML = '<p class="sections-empty">'+(editable ? "No sections yet — add one below, starting from the top of the chapter." : "No sections logged yet.")+'</p>';
       return;
     }
-    if (editable){
-      sectionsList.innerHTML = sections.map(function(s,i){ return sectionRowHtml(s, i+1); }).join("");
-      Array.prototype.forEach.call(sectionsList.querySelectorAll(".section-row"), wireSectionRow);
-    } else {
-      sectionsList.innerHTML = sections.map(function(s,i){ return sectionReadOnlyHtml(s, i+1); }).join("");
-    }
+    var html = editable ? sectionRowHtml : sectionReadOnlyHtml;
+    sectionsList.innerHTML = sections.map(function(s,i){ return html(s, i+1); }).join("");
+    if (editable) numberItems();
   }
 
   function readSectionsFromDom(){
-    var rows = sectionsList.querySelectorAll(".section-row");
     var out = [];
-    Array.prototype.forEach.call(rows, function(row){
+    Array.prototype.forEach.call(sectionsList.querySelectorAll(".section-row"), function(row){
       var title = row.querySelector('[data-role="title"]').value.trim();
-      var summary = row.querySelector('[data-role="summary"]').value.trim();
-      var promises = row.querySelector('[data-role="promises"]').value.trim();
-      var commands = row.querySelector('[data-role="commands"]').value.trim();
-      var question = row.querySelector('[data-role="question"]').value.trim();
-      var findings = [];
-      Array.prototype.forEach.call(row.querySelectorAll(".finding-row"), function(fr){
-        var observation = fr.querySelector('[data-role="observation"]').value.trim();
-        var interpretation = fr.querySelector('[data-role="interpretation"]').value.trim();
-        var application = fr.querySelector('[data-role="application"]').value.trim();
-        if (observation || interpretation || application){
-          findings.push({
-            id: fr.getAttribute("data-id") || newFindingId(),
-            observation:observation, interpretation:interpretation, application:application
-          });
-        }
-      });
-      if (title || summary || findings.length || promises || commands || question){
-        out.push({
-          id: row.getAttribute("data-id") || newSectionId(),
-          title:title, summary:summary, findings:findings, promises:promises, commands:commands, question:question
+      var items = [];
+      Array.prototype.forEach.call(row.querySelectorAll(".finding-row"), function(el){
+        var it = {id: el.getAttribute("data-id") || newFindingId(), type: el.getAttribute("data-type")};
+        var filled = false;
+        Array.prototype.forEach.call(el.querySelectorAll("textarea"), function(t){
+          var v = t.value.trim();
+          it[t.getAttribute("data-role")] = v;
+          if (v) filled = true;
         });
+        if (filled) items.push(it);
+      });
+      if (title || items.length){
+        out.push({id: row.getAttribute("data-id") || newSectionId(), title:title, items:items});
       }
     });
     return out;
   }
 
-  addSectionBtn.addEventListener("click", function(){
-    if (!isEditable()) return;
+  function appendSection(){
     var placeholder = sectionsList.querySelector(".sections-empty");
     if (placeholder) sectionsList.innerHTML = "";
-    var num = sectionsList.querySelectorAll(".section-row").length + 1;
-    sectionsList.insertAdjacentHTML("beforeend", sectionRowHtml({id:newSectionId(), title:"", summary:"", findings:[], promises:"", commands:"", question:""}, num));
+    sectionsList.insertAdjacentHTML("beforeend", sectionRowHtml({id:newSectionId(), title:"", items:[]}, 0));
+    numberItems();
+    return sectionsList.lastElementChild;
+  }
+
+  addSectionBtn.addEventListener("click", function(){
+    if (!isEditable()) return;
+    var row = appendSection();
+    anchorEl = row.querySelector('[data-role="title"]');
+    anchorEl.focus();
+  });
+
+  // ---------- Adding observations, promises, commands, questions ----------
+  function addItem(type){
+    if (!isEditable()) return;
+    var anchor = (anchorEl && sectionsList.contains(anchorEl)) ? anchorEl : null;
     var rows = sectionsList.querySelectorAll(".section-row");
-    var last = rows[rows.length-1];
-    wireSectionRow(last);
-    last.querySelector('[data-role="title"]').focus();
+    var row = anchor ? anchor.closest(".section-row") : (rows.length ? rows[rows.length-1] : appendSection());
+    var list = row.querySelector('[data-role="itemsList"]');
+    var placeholder = list.querySelector(".findings-list-empty");
+    if (placeholder) placeholder.remove();
+    var tmp = document.createElement("div");
+    tmp.innerHTML = itemHtml({id:newFindingId(), type:type});
+    var el = tmp.firstChild;
+    if (anchor && anchor.classList.contains("finding-row")) list.insertBefore(el, anchor.nextSibling);
+    else if (anchor) list.insertBefore(el, list.firstChild); // section title tapped: goes at the top
+    else list.appendChild(el);
+    anchorEl = el;
+    numberItems();
+    closeAddMenu();
+    el.querySelector("textarea").focus();
+  }
+
+  function describeAnchor(){
+    if (anchorEl && sectionsList.contains(anchorEl)){
+      if (anchorEl.classList.contains("finding-row")) return "Goes below " + anchorEl.querySelector(".finding-num").textContent;
+      return "Goes at the top of section " + anchorEl.closest(".section-row").querySelector(".section-num").textContent;
+    }
+    return "Goes at the end of the chapter";
+  }
+  function openAddMenu(){
+    addMenuWhere.textContent = describeAnchor();
+    addMenu.hidden = false;
+    addFab.setAttribute("aria-expanded", "true");
+  }
+  function closeAddMenu(){
+    addMenu.hidden = true;
+    addFab.setAttribute("aria-expanded", "false");
+  }
+  function updateAddFab(){
+    addFab.hidden = !isEditable() || views.study.hidden;
+    if (addFab.hidden) closeAddMenu();
+  }
+
+  addFab.addEventListener("click", function(){ if (addMenu.hidden) openAddMenu(); else closeAddMenu(); });
+  Array.prototype.forEach.call(addMenu.querySelectorAll("[data-add]"), function(btn){
+    btn.addEventListener("click", function(){ addItem(btn.getAttribute("data-add")); });
+  });
+  document.addEventListener("click", function(ev){
+    if (addMenu.hidden) return;
+    if (ev.target.closest("#addMenu, #addFab, [data-role='addItem']")) return;
+    closeAddMenu();
+  });
+
+  sectionsList.addEventListener("focusin", function(ev){
+    var item = ev.target.closest(".finding-row");
+    if (item) anchorEl = item;
+    else if (ev.target.getAttribute("data-role") === "title") anchorEl = ev.target;
+  });
+
+  sectionsList.addEventListener("click", function(ev){
+    if (!isEditable()) return;
+    var btn = ev.target.closest("button");
+    if (!btn) return;
+    var role = btn.getAttribute("data-role");
+    if (role === "addItem"){
+      var row = btn.closest(".section-row");
+      var items = row.querySelectorAll(".finding-row");
+      anchorEl = items.length ? items[items.length-1] : row.querySelector('[data-role="title"]');
+      openAddMenu();
+      return;
+    }
+    if (role === "removeItem"){
+      var list = btn.closest(".items-list");
+      btn.closest(".finding-row").remove();
+      if (!list.querySelector(".finding-row")) list.innerHTML = EMPTY_ITEMS;
+    } else if (role === "remove"){
+      btn.closest(".section-row").remove();
+      if (!sectionsList.querySelector(".section-row")){
+        sectionsList.innerHTML = '<p class="sections-empty">No sections yet — add one below, starting from the top of the chapter.</p>';
+      }
+    } else return;
+    // Don't let the outside-click handler see a button that's no longer on the page.
+    ev.stopPropagation();
+    closeAddMenu();
+    anchorEl = null;
+    numberItems();
+    clearTimeout(autoSaveTimer);
+    autoSaveTimer = null;
+    saveEntry("Saved automatically");
   });
 
   // ---------- Autosave ----------
@@ -824,6 +857,7 @@
     var book = findBook(state.current.book);
     var k = key(book.name, state.current.chapter);
     state.entries[k] = {
+      summary: summaryInput.value.trim(),
       sections: readSectionsFromDom()
     };
     exampleFlag.hidden = true;
@@ -848,7 +882,7 @@
     }
   }
 
-  sectionsList.addEventListener("input", function(){
+  form.addEventListener("input", function(){
     if (!isEditable()) return;
     scheduleAutoSave();
   });
@@ -865,6 +899,9 @@
   function applyViewMode(){
     var editable = isEditable();
     addSectionBtn.hidden = !editable;
+    summaryInput.readOnly = !editable;
+    summaryField.hidden = !editable && !summaryInput.value;
+    updateAddFab();
     form.querySelector(".actions").hidden = !editable;
     railActions.hidden = !editable;
     if (!editable) addBookForm.hidden = true;
@@ -884,6 +921,7 @@
     entryTitle.textContent = book.name + " " + c.current.chapter;
     exampleFlag.hidden = !(editable && k === EXAMPLE_KEY);
     renderSections(e.sections, editable);
+    summaryInput.value = e.summary || "";
     prevBtn.disabled = c.current.chapter<=1;
     nextBtn.disabled = c.current.chapter>=book.chapters;
     if (clearArmed){
@@ -944,26 +982,24 @@
 
   // ---------- Findings ----------
   function renderFindings(){
-    var historyItems = [], promiseItems = [], commandItems = [];
+    var obs = [], promises = [], commands = [], questions = [], summaries = [];
     var ctxData = ctx();
     ctxData.books.forEach(function(book){
       for (var c=1;c<=book.chapters;c++){
         var e = ctxData.entries[key(book.name,c)];
         if (!e) continue;
         var ref = book.name + " " + c;
-        if (e.sections && e.sections.length){
-          e.sections.forEach(function(s){
-            var sref = ref + (s.title? " — "+s.title : "");
-            if (s.summary) historyItems.push({ref:sref, text:s.summary});
-            (s.findings||[]).forEach(function(f, i){
-              var fref = sref + " (finding " + (i+1) + ")";
-              if (f.observation) historyItems.push({ref:fref, text:f.observation});
-              if (f.interpretation) historyItems.push({ref:fref, text:f.interpretation});
-            });
-            if (s.promises && !/^none\b/i.test(s.promises.trim())) promiseItems.push({ref:sref, text:s.promises});
-            if (s.commands && !/^none\b/i.test(s.commands.trim())) commandItems.push({ref:sref, text:s.commands});
+        if (e.summary) summaries.push({ref:ref, text:e.summary});
+        (e.sections||[]).forEach(function(s){
+          var sref = ref + (s.title? " — "+s.title : "");
+          (s.items||[]).forEach(function(it){
+            if (it.type === "observation"){
+              obs.push({ref:sref, parts:[["observations","Observation",it.observation], ["interpretation","Interpretation",it.interpretation], ["application","Application",it.application]]});
+            } else if (it.text && !/^none\b/i.test(it.text.trim())){
+              (it.type === "promise" ? promises : it.type === "command" ? commands : questions).push({ref:sref, text:it.text});
+            }
           });
-        }
+        });
       }
     });
 
@@ -971,12 +1007,19 @@
       var el = document.getElementById(id);
       if (!items.length){ el.innerHTML = '<p class="findings-empty">'+esc(emptyMsg)+'</p>'; return; }
       el.innerHTML = '<ul class="findings-list">' + items.map(function(it){
-        return '<li>'+esc(it.text)+'<span class="findings-ref">'+esc(it.ref)+'</span></li>';
+        var body = it.parts
+          ? it.parts.filter(function(p){ return p[2]; }).map(function(p){
+              return '<div class="mini-field '+p[0]+'"><label><span class="tag">'+p[1]+'</span></label>'+esc(p[2])+'</div>';
+            }).join("")
+          : esc(it.text);
+        return '<li>'+(it.parts ? '<span class="findings-ref">'+esc(it.ref)+'</span>'+body : body+'<span class="findings-ref">'+esc(it.ref)+'</span>')+'</li>';
       }).join("") + '</ul>';
     }
-    fill("list-history", historyItems, "Nothing logged yet — save a section's summary or observations to start your timeline.");
-    fill("list-promises", promiseItems, "No promises logged yet.");
-    fill("list-commands", commandItems, "No commands logged yet.");
+    fill("list-observations", obs, "No observations logged yet.");
+    fill("list-summaries", summaries, "No chapter summaries yet.");
+    fill("list-promises", promises, "No promises logged yet.");
+    fill("list-commands", commands, "No commands logged yet.");
+    fill("list-questions", questions, "No questions logged yet.");
   }
 
   // ---------- Viewing someone else ----------
