@@ -846,6 +846,156 @@
     saveEntry("Saved automatically");
   });
 
+  // ---------- Touch-and-hold to move sections and entries ----------
+  // Hold a section's number (or an entry's label, e.g. "Observation 2") for a moment,
+  // then drag. A coloured bar shows where it will land; let go to drop it. Entries can
+  // be dropped into a different section too. The same boxes move — nothing is retyped.
+  var HOLD_MS = 350;
+  var drag = null;
+
+  function clearDropMarks(){
+    Array.prototype.forEach.call(sectionsList.querySelectorAll(".drop-before, .drop-after, .drop-into"), function(el){
+      el.classList.remove("drop-before", "drop-after", "drop-into");
+    });
+  }
+
+  function midY(el){ var r = el.getBoundingClientRect(); return r.top + r.height/2; }
+
+  function dragHandleFor(target){
+    if (!isEditable() || !target || !target.closest) return null;
+    var h = target.closest(".section-row:not(.readonly) .section-num, .finding-row .finding-num");
+    return (h && sectionsList.contains(h)) ? h : null;
+  }
+
+  function computeDrop(d){
+    clearDropMarks();
+    var others, before = null, list = null;
+    if (d.kind === "section"){
+      others = Array.prototype.filter.call(sectionsList.querySelectorAll(".section-row"), function(r){ return r !== d.item; });
+    } else {
+      var secs = sectionsList.querySelectorAll(".section-row");
+      var target = null;
+      for (var i=0;i<secs.length;i++){
+        if (d.y < secs[i].getBoundingClientRect().bottom){ target = secs[i]; break; }
+      }
+      if (!target) target = secs[secs.length-1];
+      list = target.querySelector('[data-role="itemsList"]');
+      others = Array.prototype.filter.call(list.querySelectorAll(".finding-row"), function(r){ return r !== d.item; });
+    }
+    for (var j=0;j<others.length;j++){
+      if (d.y < midY(others[j])){ before = others[j]; break; }
+    }
+    if (before) before.classList.add("drop-before");
+    else if (others.length) others[others.length-1].classList.add("drop-after");
+    else if (list) list.classList.add("drop-into");
+    d.drop = {before: before, list: list};
+  }
+
+  function updateDrag(){
+    var d = drag;
+    if (!d || !d.active) return;
+    d.item.style.transform = "translateY(" + ((d.y + window.scrollY) - d.startPageY) + "px)";
+    computeDrop(d);
+  }
+
+  function autoScrollTick(){
+    var d = drag;
+    if (!d || !d.active) return;
+    var edge = 70, speed = 0;
+    if (d.y < edge) speed = -Math.ceil((edge - d.y) / 6);
+    else if (d.y > window.innerHeight - edge) speed = Math.ceil((d.y - (window.innerHeight - edge)) / 6);
+    if (speed){ window.scrollBy(0, speed); updateDrag(); }
+    d.raf = requestAnimationFrame(autoScrollTick);
+  }
+
+  function beginDrag(d){
+    if (drag !== d) return;
+    closeAddMenu();
+    d.active = true;
+    d.item.classList.add("dragging");
+    document.body.classList.add("is-dragging");
+    if (navigator.vibrate){ try { navigator.vibrate(15); } catch(e){} }
+    updateDrag();
+    d.raf = requestAnimationFrame(autoScrollTick);
+  }
+
+  function endDrag(commit){
+    var d = drag;
+    if (!d) return;
+    drag = null;
+    clearTimeout(d.timer);
+    if (d.raf) cancelAnimationFrame(d.raf);
+    try { d.handle.releasePointerCapture(d.pointerId); } catch(e){}
+    document.body.classList.remove("is-dragging");
+    d.item.classList.remove("dragging");
+    d.item.style.transform = "";
+    clearDropMarks();
+    if (!d.active || !commit || !d.drop || !isEditable() || !d.item.isConnected) return;
+
+    var before = d.drop.before, moved = false;
+    if (d.kind === "section"){
+      var nextS = d.item.nextElementSibling;
+      moved = before ? (nextS !== before) : !!nextS;
+      if (moved){
+        if (before) sectionsList.insertBefore(d.item, before); else sectionsList.appendChild(d.item);
+      }
+    } else {
+      var srcList = d.item.parentNode, list = d.drop.list;
+      var nextF = d.item.nextElementSibling;
+      moved = (list !== srcList) || (before ? (nextF !== before) : !!nextF);
+      if (moved){
+        var ph = list.querySelector(".findings-list-empty");
+        if (ph) ph.remove();
+        if (before) list.insertBefore(d.item, before); else list.appendChild(d.item);
+        if (!srcList.querySelector(".finding-row")) srcList.innerHTML = EMPTY_ITEMS;
+      }
+    }
+    if (moved){
+      numberItems();
+      clearTimeout(autoSaveTimer);
+      autoSaveTimer = null;
+      saveEntry("Moved — saved");
+    }
+  }
+
+  sectionsList.addEventListener("contextmenu", function(ev){
+    if (dragHandleFor(ev.target)) ev.preventDefault();
+  });
+  sectionsList.addEventListener("pointerdown", function(ev){
+    if (drag) return;
+    var handle = dragHandleFor(ev.target);
+    if (!handle) return;
+    if (ev.pointerType === "mouse" && ev.button !== 0) return;
+    var kind = handle.classList.contains("section-num") ? "section" : "item";
+    var d = {
+      kind: kind, item: handle.closest(kind === "section" ? ".section-row" : ".finding-row"),
+      handle: handle, pointerId: ev.pointerId,
+      startX: ev.clientX, startY: ev.clientY, x: ev.clientX, y: ev.clientY,
+      startPageY: ev.clientY + window.scrollY,
+      active: false, timer: null, raf: null, drop: null
+    };
+    drag = d;
+    try { handle.setPointerCapture(ev.pointerId); } catch(e){}
+    d.timer = setTimeout(function(){ beginDrag(d); }, HOLD_MS);
+  });
+  sectionsList.addEventListener("pointermove", function(ev){
+    if (!drag || ev.pointerId !== drag.pointerId) return;
+    drag.x = ev.clientX; drag.y = ev.clientY;
+    if (!drag.active){
+      // Moved before the hold finished: a plain tap or swipe, not a drag.
+      if (Math.abs(ev.clientX - drag.startX) > 10 || Math.abs(ev.clientY - drag.startY) > 10) endDrag(false);
+      return;
+    }
+    ev.preventDefault();
+    updateDrag();
+  });
+  sectionsList.addEventListener("pointerup", function(ev){
+    if (drag && ev.pointerId === drag.pointerId) endDrag(true);
+  });
+  sectionsList.addEventListener("pointercancel", function(ev){
+    if (drag && ev.pointerId === drag.pointerId) endDrag(false);
+  });
+
   // ---------- Autosave ----------
   // Writing is saved as you go (debounced ~1s after you stop typing), so nothing is
   // lost if you navigate away or close the app without tapping Save. The Save button
